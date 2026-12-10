@@ -11,8 +11,8 @@ if security find-identity -p codesigning 2>/dev/null | grep -q "\"$ID\""; then S
 APP="$WORK/Radio Control.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 xcrun clang -arch arm64 -arch x86_64 -fobjc-arc -O2 -mmacosx-version-min=14.4 \
-  -framework Cocoa -framework ApplicationServices -framework ServiceManagement -framework CoreAudio -framework AudioToolbox \
-  -o "$APP/Contents/MacOS/RadioControl" src/main.m src/audio.m
+  -framework Cocoa -framework ApplicationServices -framework ServiceManagement -framework Security -framework CoreAudio -framework AudioToolbox \
+  -o "$APP/Contents/MacOS/RadioControl" src/main.m src/audio.m src/update.m
 cat > "$APP/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

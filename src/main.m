@@ -3,8 +3,10 @@
 #import <Cocoa/Cocoa.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import "audio.h"
+#import "update.h"
 
 static const CGFloat kW = 300, kRowH = 26;
+static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boolForKey:@"autoUpdate"]; }   // 기본 켜짐
 
 // 메뉴 안 슬라이더: 손잡이 바깥 끝(트랙 양 끝 2px)을 눌러도 잡히게 (Mission Slider 에서 쓰던 것)
 @interface RCSlider : NSSlider @end
@@ -100,6 +102,7 @@ static const CGFloat kW = 300, kRowH = 26;
 
 @implementation App
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"autoUpdate": @YES }];
     self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSImage *img = [NSImage imageWithSystemSymbolName:@"radio" accessibilityDescription:@"Radio Control"]
                 ?: [NSImage imageWithSystemSymbolName:@"speaker.wave.2" accessibilityDescription:@"Radio Control"];
@@ -112,6 +115,7 @@ static const CGFloat kW = 300, kRowH = 26;
     __weak App *w = self;
     rc_start(^{ [w listChanged]; });
     rc_watch_output_volume(^{ [w volumeChanged]; });
+    updater_start(autoUpdateOn);   // 새 버전이 있으면 패치 내용 창으로 물어봄 (허락받고 받아서 설치)
     if (rc_permission() == RCPermissionUnknown)
         rc_request_permission(^(BOOL ok) { RCLog(@"권한 %@", ok ? @"받음" : @"거절됨"); rc_refresh(); });
 }
@@ -180,6 +184,9 @@ static const CGFloat kW = 300, kRowH = 26;
     [self add:@"앱 볼륨 모두 100%로" action:@selector(resetAll:)];
     NSMenuItem *login = [self add:@"로그인 시 자동 실행" action:@selector(toggleLogin:)];
     login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *au = [self add:@"업데이트 자동 확인" action:@selector(toggleAutoUpdate:)];
+    au.state = autoUpdateOn() ? NSControlStateValueOn : NSControlStateValueOff;
+    [self add:[NSString stringWithFormat:@"업데이트 확인… (지금 %@)", updater_version()] action:@selector(checkUpdate:)];
     [self add:@"기록 열기" action:@selector(openLog:)];
     [menu addItem:NSMenuItem.separatorItem];
     [self add:@"종료" action:@selector(quit:)];
@@ -242,6 +249,8 @@ static const CGFloat kW = 300, kRowH = 26;
 - (void)openLog:(NSMenuItem *)it {
     [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/Radio Control.log"]]];
 }
+- (void)toggleAutoUpdate:(NSMenuItem *)it { NSUserDefaults *d = NSUserDefaults.standardUserDefaults; [d setBool:![d boolForKey:@"autoUpdate"] forKey:@"autoUpdate"]; }
+- (void)checkUpdate:(NSMenuItem *)it { updater_check_now(); }
 - (void)quit:(NSMenuItem *)it { [NSApp terminate:nil]; }
 @end
 
@@ -249,6 +258,7 @@ int main(void) {
     @autoreleasepool {
         NSString *log = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/Radio Control.log"];
         freopen(log.fileSystemRepresentation, "a", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
+        updater_after_update();   // 업데이트로 켜졌으면 예전 앱이 꺼지길 기다리고 작업 폴더를 지움
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
         static App *delegate; delegate = [App new]; app.delegate = delegate;
