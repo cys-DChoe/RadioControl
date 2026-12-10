@@ -194,10 +194,10 @@ static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boo
 static NSImage *radio_icon(float v, BOOL muted) {
     if (muted) v = 0;
     NSImage *radio = [NSImage imageWithSystemSymbolName:@"radio" accessibilityDescription:nil];
-    radio = [radio imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular]];
+    radio = [radio imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightRegular]];
     NSSize rs = radio.size;
-    const CGFloat H = 19, reach = 7.6;
-    NSPoint c = NSMakePoint(rs.width - 3, MIN(rs.height - 4.5, H - reach - 1.2));   // 물결 중심: 라디오 우상단 모서리 안쪽 (위가 안 잘리게)
+    const CGFloat H = 22, reach = 9.4;   // 다른 메뉴 막대 아이콘만큼 크게 (예전엔 12pt 라 작았음)
+    NSPoint c = NSMakePoint(rs.width - 3.6, MIN(rs.height - 5.5, H - reach - 1.4));   // 물결 중심: 라디오 우상단 모서리 안쪽 (위가 안 잘리게)
     const CGFloat W = c.x + reach + 1;
     NSImage *img = [NSImage imageWithSize:NSMakeSize(W, H) flipped:NO drawingHandler:^BOOL(NSRect r) {
         [radio drawInRect:NSMakeRect(0, 0, rs.width, rs.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
@@ -205,8 +205,8 @@ static NSImage *radio_icon(float v, BOOL muted) {
             NSBezierPath *arc = [NSBezierPath bezierPath];
             CGFloat fill = MIN(MAX((v - i / 3.0) * 3.0, 0), 1);          // 이 물결이 얼마나 찼는지 0~1
             CGFloat half = 30 + 10 * fill;                                // 물결 길이: 흐릴 땐 60도, 다 차면 80도
-            [arc appendBezierPathWithArcWithCenter:c radius:3.0 + i * 2.3 startAngle:45 - half endAngle:45 + half];
-            arc.lineWidth = 1.3; arc.lineCapStyle = NSLineCapStyleRound;
+            [arc appendBezierPathWithArcWithCenter:c radius:3.6 + i * 2.85 startAngle:45 - half endAngle:45 + half];
+            arc.lineWidth = 1.6; arc.lineCapStyle = NSLineCapStyleRound;
             [[NSColor.blackColor colorWithAlphaComponent:0.22 + 0.78 * fill] setStroke];
             [arc stroke];
         }
