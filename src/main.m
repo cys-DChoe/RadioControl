@@ -258,8 +258,10 @@ int main(void) {
     @autoreleasepool {
         NSString *log = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/Radio Control.log"];
         freopen(log.fileSystemRepresentation, "a", stderr); setvbuf(stderr, NULL, _IOLBF, 0);
-        updater_after_update();   // 업데이트로 켜졌으면 예전 앱이 꺼지길 기다리고 작업 폴더를 지움
         NSApplication *app = NSApplication.sharedApplication;
+        // 업데이트로 켜졌으면 예전 앱이 꺼지길 기다리고 작업 폴더를 지움. NSApplication 을 만든 뒤에 불러야
+        // 예전 앱이 '새 앱이 떴다'를 알아채고 바로 꺼짐 (먼저 부르면 서로 기다리느라 8초 걸렸음)
+        updater_after_update();
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
         static App *delegate; delegate = [App new]; app.delegate = delegate;
         // kill 등으로 끝날 때도 탭을 지움 (안 지워도 macOS 가 지우지만, 바로 소리가 돌아오게)

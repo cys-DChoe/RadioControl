@@ -170,6 +170,7 @@ typedef NS_ENUM(int, UState) { UOffer, UDownload, UInstall, UError };
 @end
 
 static UpdateWindow *gWin;                                    // 떠 있는 창 (없으면 nil)
+static const CGFloat gStackOffset = UPD_STACK_OFFSET;          // 다른 앱 업데이트 창과 겹치지 않게 (앱마다 다르게)
 
 @implementation UpdateWindow
 - (NSTextField *)label:(NSRect)r size:(CGFloat)size bold:(BOOL)bold {
@@ -192,6 +193,11 @@ static UpdateWindow *gWin;                                    // 떠 있는 창 
                                              backing:NSBackingStoreBuffered defer:NO];
     self.win.title = [NSString stringWithFormat:@"%@ 업데이트", app_name()];
     self.win.releasedWhenClosed = NO;
+    // 메뉴 막대 앱이라 앞으로 못 나오고 다른 창 뒤에 묻히거나(포커스를 안 뺏으니까) 다른 데스크탑에 남는 일이 있었음 →
+    // 늘 위에 뜨고, 지금 보고 있는 데스크탑으로 따라오게
+    self.win.level = NSFloatingWindowLevel;
+    self.win.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    self.win.hidesOnDeactivate = NO;
     self.win.delegate = self;
     self.headline = [self label:NSMakeRect(20, H - 44, 420, 22) size:15 bold:YES];
     self.sub = [self label:NSMakeRect(20, H - 66, 420, 18) size:12 bold:NO];
@@ -223,12 +229,13 @@ static UpdateWindow *gWin;                                    // 떠 있는 창 
 }
 - (void)show {
     [NSApp activate];                                         // 메뉴 막대 앱이라 먼저 앞으로 가져옴
-    if (!self.win.visible) [self.win center];
+    if (!self.win.visible) { [self.win center]; [self.win setFrameOrigin:NSMakePoint(self.win.frame.origin.x + gStackOffset, self.win.frame.origin.y - gStackOffset)]; }
     [self.win makeKeyAndOrderFront:nil];
 }
 // 자동 확인으로 띄울 때: 보이게만 하고 포커스는 안 가져감 (다른 앱에서 치던 키가 이 창으로 오지 않게)
 - (void)showQuietly {
     if (!self.win.visible) [self.win center];
+    if (gStackOffset) [self.win setFrameOrigin:NSMakePoint(self.win.frame.origin.x + gStackOffset, self.win.frame.origin.y - gStackOffset)];
     [self.win orderFrontRegardless];
 }
 - (void)setState:(UState)s {
@@ -403,6 +410,18 @@ static UpdateWindow *gWin;                                    // 떠 있는 창 
     c.createsNewApplicationInstance = YES;
     c.activates = NO; c.addsToRecentItems = NO;
     c.arguments = @[@"--after-update", [NSString stringWithFormat:@"%d", getpid()], work];
+    // 새 앱이 프로세스로 뜨면 바로 꺼짐. 완료 알림은 새 앱이 다 켜진 뒤에야 오는데, 새 앱은 예전 앱이 꺼지길 기다려서
+    // 완료 알림만 기다리면 둘 다 8초 동안 같이 떠 있었음
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+    __block int polls = 0;
+    [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *tm) {
+        for (NSRunningApplication *ra in [NSRunningApplication runningApplicationsWithBundleIdentifier:bid])
+            if (ra.processIdentifier != getpid()) {
+                ulog(@"새 앱이 떴음 (pid %d) — 지금 앱은 꺼짐", ra.processIdentifier);
+                [tm invalidate]; [NSApp terminate:nil]; exit(0);
+            }
+        if (++polls > 150) [tm invalidate];                   // 15초 넘게 안 뜨면 아래 완료 알림에 맡김
+    }];
     [NSWorkspace.sharedWorkspace openApplicationAtURL:[NSURL fileURLWithPath:app] configuration:c
                                     completionHandler:^(NSRunningApplication *ra, NSError *err) {
         on_main(^{

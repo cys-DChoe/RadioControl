@@ -2,3 +2,4 @@
 #pragma once
 #define UPD_REPO "cys-DChoe/RadioControl"
 #define UPD_DMG "RadioControl.dmg"
+#define UPD_STACK_OFFSET 0
