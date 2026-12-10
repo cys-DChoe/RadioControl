@@ -188,10 +188,11 @@ static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boo
     [menu addItem:NSMenuItem.separatorItem];
     [self add:@"종료" action:@selector(quit:)];
 }
-// 메뉴 막대 아이콘: 라디오 우상단에서 소리 물결 3개가 대각선 위로 퍼져 나감. 출력 볼륨만큼 물결이 진하게 차고
-// (나머지는 흐리게), 음소거면 물결이 다 흐림
+// 메뉴 막대 아이콘: 라디오 우상단에서 소리 물결 3개가 대각선 위로 퍼져 나감.
+// 볼륨에 따라 끊김 없이 바뀜: 0~33% 동안 첫 물결이, 33~67% 동안 둘째, 67~100% 동안 셋째 물결이 흐린 상태에서 점점 진해짐.
+// 물결 길이도 볼륨이 클수록 조금 길어짐. 음소거면 물결이 다 흐림
 static NSImage *radio_icon(float v, BOOL muted) {
-    int lit = muted ? 0 : v < 0.005f ? 0 : v < 0.34f ? 1 : v < 0.67f ? 2 : 3;
+    if (muted) v = 0;
     NSImage *radio = [NSImage imageWithSystemSymbolName:@"radio" accessibilityDescription:nil];
     radio = [radio imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular]];
     NSSize rs = radio.size;
@@ -202,9 +203,11 @@ static NSImage *radio_icon(float v, BOOL muted) {
         [radio drawInRect:NSMakeRect(0, 0, rs.width, rs.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
         for (int i = 0; i < 3; i++) {
             NSBezierPath *arc = [NSBezierPath bezierPath];
-            [arc appendBezierPathWithArcWithCenter:c radius:3.0 + i * 2.3 startAngle:5 endAngle:85];
+            CGFloat fill = MIN(MAX((v - i / 3.0) * 3.0, 0), 1);          // 이 물결이 얼마나 찼는지 0~1
+            CGFloat half = 30 + 10 * fill;                                // 물결 길이: 흐릴 땐 60도, 다 차면 80도
+            [arc appendBezierPathWithArcWithCenter:c radius:3.0 + i * 2.3 startAngle:45 - half endAngle:45 + half];
             arc.lineWidth = 1.3; arc.lineCapStyle = NSLineCapStyleRound;
-            [[NSColor.blackColor colorWithAlphaComponent:i < lit ? 1.0 : 0.25] setStroke];
+            [[NSColor.blackColor colorWithAlphaComponent:0.22 + 0.78 * fill] setStroke];
             [arc stroke];
         }
         return YES;
