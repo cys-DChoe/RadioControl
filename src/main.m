@@ -104,10 +104,7 @@ static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boo
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"autoUpdate": @YES }];
     self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    NSImage *img = [NSImage imageWithSystemSymbolName:@"radio" accessibilityDescription:@"Radio Control"]
-                ?: [NSImage imageWithSystemSymbolName:@"speaker.wave.2" accessibilityDescription:@"Radio Control"];
-    [img setTemplate:YES];
-    self.item.button.image = img;
+    [self updateIcon];
     self.menu = [NSMenu new]; self.menu.delegate = self; self.menu.autoenablesItems = NO;
     self.item.menu = self.menu;
     RCLog(@"Radio Control %@ 시작 (권한 %ld)", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], (long)rc_permission());
@@ -191,8 +188,39 @@ static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boo
     [menu addItem:NSMenuItem.separatorItem];
     [self add:@"종료" action:@selector(quit:)];
 }
+// 메뉴 막대 아이콘: 라디오 우상단에서 소리 물결 3개가 대각선 위로 퍼져 나감. 출력 볼륨만큼 물결이 진하게 차고
+// (나머지는 흐리게), 음소거면 물결이 다 흐림
+static NSImage *radio_icon(float v, BOOL muted) {
+    int lit = muted ? 0 : v < 0.005f ? 0 : v < 0.34f ? 1 : v < 0.67f ? 2 : 3;
+    NSImage *radio = [NSImage imageWithSystemSymbolName:@"radio" accessibilityDescription:nil];
+    radio = [radio imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular]];
+    NSSize rs = radio.size;
+    const CGFloat H = 19, reach = 7.6;
+    NSPoint c = NSMakePoint(rs.width - 3, MIN(rs.height - 4.5, H - reach - 1.2));   // 물결 중심: 라디오 우상단 모서리 안쪽 (위가 안 잘리게)
+    const CGFloat W = c.x + reach + 1;
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(W, H) flipped:NO drawingHandler:^BOOL(NSRect r) {
+        [radio drawInRect:NSMakeRect(0, 0, rs.width, rs.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+        for (int i = 0; i < 3; i++) {
+            NSBezierPath *arc = [NSBezierPath bezierPath];
+            [arc appendBezierPathWithArcWithCenter:c radius:3.0 + i * 2.3 startAngle:5 endAngle:85];
+            arc.lineWidth = 1.3; arc.lineCapStyle = NSLineCapStyleRound;
+            [[NSColor.blackColor colorWithAlphaComponent:i < lit ? 1.0 : 0.25] setStroke];
+            [arc stroke];
+        }
+        return YES;
+    }];
+    [img setTemplate:YES];
+    img.accessibilityDescription = @"Radio Control";
+    return img;
+}
+- (void)updateIcon {
+    float v = 0; BOOL can = rc_output_volume(&v);
+    BOOL muted = can && rc_output_muted();
+    self.item.button.image = radio_icon(can ? v : 1, muted);
+}
 // 볼륨 이벤트는 짧은 시간에 여러 번 옴 (내가 슬라이더를 끌 때도 옴) → 끄는 중이면 무시, 아니면 30ms 에 한 번만 읽음
 - (void)volumeChanged {
+    [self updateIcon];
     if (!self.open || !self.outRow || (NSEvent.pressedMouseButtons & 1)) return;
     static BOOL queued;
     if (queued) return;
