@@ -234,6 +234,7 @@ static NSImage *radio_icon(float v, BOOL muted) {
     if (!self.open || !self.outRow || (NSEvent.pressedMouseButtons & 1)) return;
     float v = 0; BOOL can = rc_output_volume(&v);
     if (can && rc_output_muted()) v = 0;
+    if (fabsf(v - self.outRow.applied) > 0.015f) RCLog(@"출력 볼륨: 밖에서 바뀜 %.1f%% → %.1f%% (슬라이더 따라감)", self.outRow.applied * 100, v * 100);
     for (RCDevice *d in rc_output_devices()) if (d.devID == rc_default_output()) self.outRow.title.stringValue = d.name;
     [self.outRow setExternal:can ? v : 1 enabled:can];
 }

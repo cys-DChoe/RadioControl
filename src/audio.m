@@ -130,6 +130,8 @@ NSArray<RCApp *> *rc_apps(void) {
 @public
     RCGain *gain;           // 메인 스레드가 바꾸고 소리 스레드가 읽음
     float cur;              // 소리 스레드 전용 (갑자기 바꾸면 '틱' 소리가 나서 버퍼마다 조금씩 따라감)
+    UInt32 tapChannels;     // 소리 스레드에서 읽음 (속성 대신 바로 읽게)
+    _Atomic int shortIn, noIn;   // 문제 세기: 입력이 출력보다 짧았던 버퍼 수, 입력이 아예 없던 버퍼 수
 }
 @property (copy) NSString *bundleID;
 @property (copy) NSArray<NSNumber *> *procs;
@@ -174,14 +176,15 @@ static void destroy_tap(RCTap *t, NSString *why) {
     RCLog(@"탭 지움: %@ (%@)", t.bundleID, why);
 }
 
+static inline BOOL c0_once(UInt32 ch) { return ch == 0; }
 // 소리 스레드: 탭으로 받은 소리 × 볼륨 → 출력 장치
 static void render(RCTap *t, const AudioBufferList *in, AudioBufferList *out) {
     // 출력은 먼저 0 으로
     for (UInt32 b = 0; b < out->mNumberBuffers; b++) memset(out->mBuffers[b].mData, 0, out->mBuffers[b].mDataByteSize);
     // 입력 중 맨 뒤 버퍼들이 탭 (출력 장치에 입력이 있으면 그게 앞에 옴)
-    UInt32 need = t.tapCh ?: 2, got = 0; int first = (int)in->mNumberBuffers;
+    UInt32 need = t->tapChannels ?: 2, got = 0; int first = (int)in->mNumberBuffers;
     while (first > 0 && got < need) { first--; got += in->mBuffers[first].mNumberChannels; }
-    if (!got) return;
+    if (!got) { atomic_fetch_add_explicit(&t->noIn, 1, memory_order_relaxed); return; }
     const AudioBuffer *ib = &in->mBuffers[first];
     UInt32 inCh = ib->mNumberChannels ?: 1;
     UInt32 frames = ib->mDataByteSize / (sizeof(float) * inCh);
@@ -190,7 +193,10 @@ static void render(RCTap *t, const AudioBufferList *in, AudioBufferList *out) {
     const float *srcR = NULL;
     if (inCh == 1 && first + 1 < (int)in->mNumberBuffers) srcR = in->mBuffers[first + 1].mData;
     float target = gain_value(t->gain);
-    float g0 = t->cur, step = frames ? (target - g0) / frames : 0;
+    // 한 버퍼(약 10ms)에 0.3 넘게는 안 바꿈: 탭을 막 만들었을 때(0 에서 시작) 소리가 '틱' 없이 30ms 동안 들어오게
+    float g0 = t->cur, want = target;
+    if (want - g0 > 0.3f) want = g0 + 0.3f; else if (g0 - want > 0.3f) want = g0 - 0.3f;
+    float step = frames ? (want - g0) / frames : 0;
     // 출력 채널 0,1 에만 씀 (채널이 많은 오디오 장치도 앞 두 채널이 스피커)
     UInt32 ch = 0;
     for (UInt32 b = 0; b < out->mNumberBuffers && ch < 2; b++) {
@@ -198,6 +204,7 @@ static void render(RCTap *t, const AudioBufferList *in, AudioBufferList *out) {
         UInt32 oc = ob->mNumberChannels ?: 1;
         UInt32 of = ob->mDataByteSize / (sizeof(float) * oc);
         UInt32 n = MIN(frames, of);
+        if (n < of && c0_once(ch)) atomic_fetch_add_explicit(&t->shortIn, 1, memory_order_relaxed);
         float *dst = ob->mData;
         for (UInt32 c = 0; c < oc && ch < 2; c++, ch++) {
             float g = g0;
@@ -209,7 +216,7 @@ static void render(RCTap *t, const AudioBufferList *in, AudioBufferList *out) {
             }
         }
     }
-    t->cur = target;
+    t->cur = want;
 }
 
 static NSString *device_uid(AudioObjectID dev) { return prop_str(dev, kAudioDevicePropertyDeviceUID); }
@@ -220,7 +227,7 @@ static RCTap *make_tap(NSString *bid, NSArray<NSNumber *> *procs, float vol) {
     if (!outUID) { RCLog(@"출력 장치를 못 찾음 → %@ 탭 안 만듦", bid); return nil; }
     RCTap *t = [RCTap new];
     t.bundleID = bid; t.procs = procs; t.outDev = out;
-    t->gain = gain_for(bid, vol); t->cur = gain_value(t->gain);
+    t->gain = gain_for(bid, vol); t->cur = 0;   // 0 에서 시작해 30ms 동안 올라감 (켜지는 순간 '지직' 방지)
 
     CATapDescription *d = [[CATapDescription alloc] initStereoMixdownOfProcesses:procs];
     d.name = [NSString stringWithFormat:@"Radio Control · %@", bid];
@@ -232,7 +239,11 @@ static RCTap *make_tap(NSString *bid, NSArray<NSNumber *> *procs, float vol) {
     if (err || !tapID) { RCLog(@"탭 만들기 실패 %@ (%d)", bid, (int)err); return nil; }
     t.tapID = tapID;
     NSData *fmt = prop_data(tapID, kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal);
-    if (fmt.length >= sizeof(AudioStreamBasicDescription)) t.tapCh = ((const AudioStreamBasicDescription *)fmt.bytes)->mChannelsPerFrame;
+    Float64 tapRate = 0;
+    if (fmt.length >= sizeof(AudioStreamBasicDescription)) {
+        const AudioStreamBasicDescription *f = fmt.bytes;
+        t.tapCh = f->mChannelsPerFrame; t->tapChannels = f->mChannelsPerFrame; tapRate = f->mSampleRate;
+    }
 
     NSDictionary *agg = @{
         @kAudioAggregateDeviceNameKey: @"Radio Control",
@@ -250,7 +261,8 @@ static RCTap *make_tap(NSString *bid, NSArray<NSNumber *> *procs, float vol) {
     t.aggID = aggID;
     __unsafe_unretained RCTap *ut = t;   // t 는 gTaps 가 들고 있고, 지우기 전에 IOProc 를 먼저 멈춤
     AudioDeviceIOProcID proc = NULL;
-    err = AudioDeviceCreateIOProcIDWithBlock(&proc, aggID, gIOQueue,
+    // 큐를 넘기면 소리 처리가 일반 스레드로 한 번 건너가서 늦어질 때 '지직'이 날 수 있음 → NULL: 오디오 실시간 스레드에서 바로
+    err = AudioDeviceCreateIOProcIDWithBlock(&proc, aggID, NULL,
         ^(const AudioTimeStamp *now, const AudioBufferList *in, const AudioTimeStamp *inTime, AudioBufferList *outBufs, const AudioTimeStamp *outTime) {
             render(ut, in, outBufs);
         });
@@ -258,12 +270,15 @@ static RCTap *make_tap(NSString *bid, NSArray<NSNumber *> *procs, float vol) {
     t.proc = proc;
     err = AudioDeviceStart(aggID, proc);
     if (err) { RCLog(@"소리 처리 시작 실패 %@ (%d)", bid, (int)err); destroy_tap(t, @"실패"); return nil; }
-    RCLog(@"탭 만듦: %@ 프로세스 %lu개, 볼륨 %.0f%%, 출력 %@ (탭 %u채널)", bid, (unsigned long)procs.count, vol * 100,
-          prop_str(out, kAudioObjectPropertyName), (unsigned)t.tapCh);
+    Float64 outRate = 0; { AudioObjectPropertyAddress a = addr(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal); UInt32 sz = sizeof outRate; AudioObjectGetPropertyData(out, &a, 0, NULL, &sz, &outRate); }
+    UInt32 bufFrames = prop_u32(aggID, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, 0);
+    RCLog(@"탭 만듦: %@ 프로세스 %lu개, 볼륨 %.0f%%, 출력 %@ (탭 %u채널 %.0fHz, 출력 %.0fHz, 버퍼 %u)", bid, (unsigned long)procs.count, vol * 100,
+          prop_str(out, kAudioObjectPropertyName), (unsigned)t.tapCh, tapRate, outRate, (unsigned)bufFrames);
     return t;
 }
 
 // 지금 상태에 맞게 탭을 만들고/바꾸고/지움
+static void report_glitches(void);
 static void reconcile(NSString *why) {
     if (!gTaps) return;
     BOOL allowed = rc_permission() == RCPermissionGranted;
@@ -403,6 +418,12 @@ void rc_set_output_volume(float v) {
     NSUInteger seq = ++gOutSeq;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (seq != gOutSeq) return;
+        float before = 0; rc_output_volume(&before);
+        RCLog(@"출력 볼륨: 손 뗌 → 장치에 %.0f%% 씀, 지금 읽으면 %.1f%% → 메뉴 막대 맞추기(set volume %d)", f * 100, before * 100, (int)lroundf(f * 100));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            float after = 0; rc_output_volume(&after);
+            RCLog(@"출력 볼륨: 1.5초 뒤 %.1f%%%@", after * 100, fabsf(after - f) > 0.015f ? @"  ← 바뀜!" : @"");
+        });
         run_script_latest(@"out", f < 0.005f ? @"set volume output muted true"
                                              : [NSString stringWithFormat:@"set volume output volume %d without output muted", (int)lroundf(f * 100)]);
     });
@@ -441,6 +462,19 @@ void rc_start(void (^changed)(void)) {
     listen_sys(kAudioHardwarePropertyDefaultOutputDevice, @"출력 장치 바뀜");
     listen_sys(kAudioHardwarePropertyDevices, @"장치 목록 바뀜");
     dispatch_async(gCtl, ^{ reconcile(@"시작"); });
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gCtl);
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), 5 * NSEC_PER_SEC, NSEC_PER_SEC);
+    dispatch_source_set_event_handler(timer, ^{ report_glitches(); });
+    dispatch_resume(timer);
+    static dispatch_source_t keep; keep = timer;
+}
+// 5초마다: 소리 처리에서 문제(입력 모자람)가 있었으면 기록
+static void report_glitches(void) {
+    for (NSString *bid in gTaps) {
+        RCTap *t = gTaps[bid];
+        int s1 = atomic_exchange(&t->shortIn, 0), s2 = atomic_exchange(&t->noIn, 0);
+        if (s1 || s2) RCLog(@"소리 끊김 의심: %@ 입력 짧음 %d번, 입력 없음 %d번 (최근 5초)", bid, s1, s2);
+    }
 }
 void rc_stop(void) {
     if (!gCtl) return;
