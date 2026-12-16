@@ -247,7 +247,7 @@ static RCTap *make_tap(NSString *bid, NSArray<NSNumber *> *procs, float vol) {
 
     NSDictionary *agg = @{
         @kAudioAggregateDeviceNameKey: @"Radio Control",
-        @kAudioAggregateDeviceUIDKey: NSUUID.UUID.UUIDString,
+        @kAudioAggregateDeviceUIDKey: [@"RadioControl-" stringByAppendingString:NSUUID.UUID.UUIDString],
         @kAudioAggregateDeviceMainSubDeviceKey: outUID,
         @kAudioAggregateDeviceIsPrivateKey: @YES,
         @kAudioAggregateDeviceIsStackedKey: @NO,
@@ -334,10 +334,11 @@ NSArray<RCDevice *> *rc_output_devices(void) {
         NSData *streams = prop_data(ids[i], kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput);
         if (!streams.length) continue;
         NSString *uid = device_uid(ids[i]);
-        if (!uid || [uid hasPrefix:@"BGMDevice"]) continue;   // Background Music 가상 장치는 숨김
+        if (!uid || [uid hasPrefix:@"BGMDevice"] || [uid hasPrefix:@"RadioControl-"]) continue;   // Background Music 가상 장치, 우리 묶음 장치는 숨김
         if (prop_u32(ids[i], kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal, 0)) continue;
         RCDevice *dev = [RCDevice new];
         dev.devID = ids[i]; dev.uid = uid; dev.name = prop_str(ids[i], kAudioObjectPropertyName) ?: uid;
+        if ([dev.name hasPrefix:@"Microsoft Teams Audio"]) continue;   // Teams 가 깔아 둔 가상 장치는 숨김
         [list addObject:dev];
     }
     return list;
