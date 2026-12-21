@@ -4,6 +4,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import "audio.h"
 #import "update.h"
+#import "volume_step.h"
 
 static const CGFloat kW = 300, kRowH = 26;
 static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boolForKey:@"autoUpdate"]; }   // 기본 켜짐
@@ -102,7 +103,11 @@ static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boo
 
 @implementation App
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"autoUpdate": @YES }];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"autoUpdate": @YES, @"volumeStepOn": @NO, @"volumeStep": @0.03 }];
+    // 볼륨 단위: 키보드 볼륨 키·에어팟 쓸기 한 번에 바뀌는 양을 macOS 기본(6.25%) 대신 고른 값으로
+    RCVolumeStep.shared.log = ^(NSString *m) { RCLog(@"%@", m); };
+    RCVolumeStep.shared.step = [NSUserDefaults.standardUserDefaults doubleForKey:@"volumeStep"];
+    RCVolumeStep.shared.enabled = [NSUserDefaults.standardUserDefaults boolForKey:@"volumeStepOn"];
     self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     [self updateIcon];
     self.menu = [NSMenu new]; self.menu.delegate = self; self.menu.autoenablesItems = NO;
@@ -140,7 +145,7 @@ static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boo
     float ov = 0; BOOL canVol = rc_output_volume(&ov);
     RCRow *orow = [[RCRow alloc] initWithIcon:[NSImage imageWithSystemSymbolName:@"speaker.wave.2.fill" accessibilityDescription:nil]
                                         title:cur.name ?: @"출력" value:canVol ? ov : 1 enabled:canVol];
-    orow.onChange = ^(float v) { rc_set_output_volume(v); };
+    orow.onChange = ^(float v) { [RCVolumeStep.shared noteSet:v]; rc_set_output_volume(v); };   // 막대로 바꾼 건 한 칸으로 오해하지 않게
     if (!canVol) orow.toolTip = @"이 장치는 macOS 에서 볼륨 조절이 안 됨 (장치 쪽 버튼으로 조절)";
     [menu addItem:[self viewItem:orow]]; [self.rows addObject:orow]; self.outRow = orow;
 
@@ -178,6 +183,28 @@ static BOOL autoUpdateOn(void) { return [NSUserDefaults.standardUserDefaults boo
         [dm addItem:it];
     }
     dItem.submenu = dm; [menu addItem:dItem];
+    // 볼륨 단위 (키보드 볼륨 키·에어팟 쓸기 한 번에 바뀌는 양)
+    NSMenuItem *vItem = [[NSMenuItem alloc] initWithTitle:@"볼륨 단위 (키보드·에어팟)" action:nil keyEquivalent:@""];
+    NSMenu *vm = [NSMenu new];
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    BOOL stepOn = [ud boolForKey:@"volumeStepOn"];
+    double stepPct = [ud doubleForKey:@"volumeStep"] * 100;
+    BOOL custom = stepOn && (fabs(stepPct - lround(stepPct)) > 0.01 || lround(stepPct) < 1 || lround(stepPct) > 5);   // 1~5% 정수가 아니면 직접 넣은 값
+    for (NSNumber *pct in @[ @0, @1, @2, @3, @4, @5 ]) {
+        NSString *t = pct.integerValue ? [NSString stringWithFormat:@"%@%%", pct] : @"macOS 기본 (6.25%)";
+        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:t action:@selector(setVolumeStep:) keyEquivalent:@""];
+        it.target = self; it.tag = pct.integerValue;
+        BOOL on = pct.integerValue == 0 ? !stepOn : (stepOn && !custom && lround(stepPct) == pct.integerValue);
+        it.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+        [vm addItem:it];
+        if (!pct.integerValue) [vm addItem:NSMenuItem.separatorItem];
+    }
+    [vm addItem:NSMenuItem.separatorItem];
+    NSMenuItem *ci = [[NSMenuItem alloc] initWithTitle:custom ? [NSString stringWithFormat:@"직접 입력… (지금 %@%%)", [self pctText:stepPct]] : @"직접 입력…"
+                                                action:@selector(customVolumeStep:) keyEquivalent:@""];
+    ci.target = self; ci.state = custom ? NSControlStateValueOn : NSControlStateValueOff;
+    [vm addItem:ci];
+    vItem.submenu = vm; [menu addItem:vItem];
     [self add:@"앱 볼륨 모두 100%로" action:@selector(resetAll:)];
     NSMenuItem *login = [self add:@"로그인 시 자동 실행" action:@selector(toggleLogin:)];
     login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
@@ -267,6 +294,39 @@ static NSImage *radio_icon(float v, BOOL muted) {
 }
 - (void)menuDidClose:(NSMenu *)menu { self.open = NO; [self.pollTimer invalidate]; self.pollTimer = nil; }
 - (void)pickDevice:(NSMenuItem *)it { rc_set_default_output((AudioObjectID)it.tag); }
+- (NSString *)pctText:(double)p { return fabs(p - lround(p)) < 0.01 ? [NSString stringWithFormat:@"%ld", lround(p)] : [NSString stringWithFormat:@"%.1f", p]; }
+- (void)applyVolumeStep {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    RCVolumeStep.shared.step = [d doubleForKey:@"volumeStep"];
+    RCVolumeStep.shared.enabled = NO; RCVolumeStep.shared.enabled = [d boolForKey:@"volumeStepOn"];   // 다시 켜서 새 단위를 기록에 남김
+}
+- (void)setVolumeStep:(NSMenuItem *)it {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    if (it.tag > 0) [d setDouble:it.tag / 100.0 forKey:@"volumeStep"];
+    [d setBool:it.tag > 0 forKey:@"volumeStepOn"];
+    [self applyVolumeStep];
+    RCLog(@"볼륨 단위: %@", it.title);
+}
+// 볼륨 단위 직접 입력 (0.5 ~ 20%, 소수 한 자리까지)
+- (void)customVolumeStep:(NSMenuItem *)sender {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSAlert *a = [NSAlert new];
+    a.messageText = @"볼륨 단위 직접 입력";
+    a.informativeText = @"키보드 볼륨 키·에어팟 쓸기 한 번에 바뀌는 양 (%). 0.5 ~ 20 사이, 예: 2.5";
+    NSTextField *f = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 120, 24)];
+    f.stringValue = [self pctText:[d doubleForKey:@"volumeStep"] * 100];
+    a.accessoryView = f;
+    [a addButtonWithTitle:@"확인"]; [a addButtonWithTitle:@"취소"];
+    [NSApp activateIgnoringOtherApps:YES];
+    a.window.initialFirstResponder = f;
+    if ([a runModal] != NSAlertFirstButtonReturn) return;
+    double p = [[f.stringValue stringByReplacingOccurrencesOfString:@"%" withString:@""] doubleValue];
+    if (p < 0.5 || p > 20) { NSAlert *e = [NSAlert new]; e.messageText = @"0.5 ~ 20 사이 숫자로 넣어 주세요"; [e runModal]; return; }
+    p = round(p * 10) / 10;
+    [d setDouble:p / 100.0 forKey:@"volumeStep"]; [d setBool:YES forKey:@"volumeStepOn"];
+    [self applyVolumeStep];
+    RCLog(@"볼륨 단위: 직접 %@%%", [self pctText:p]);
+}
 - (void)resetAll:(NSMenuItem *)it { rc_reset_all(); }
 - (void)openPermission:(NSMenuItem *)it {
     if (rc_permission() == RCPermissionUnknown) { rc_request_permission(^(BOOL ok) { rc_refresh(); }); return; }
